@@ -196,7 +196,9 @@ class TestSessionWatcher:
             ({}, True, False),  # no turn has run yet
             ({"status": "idle"}, True, False),
             ({"status": "busy"}, False, False),
-            ({"status": "shell"}, False, False),
+            # At its prompt with background shells running; a foreground shell
+            # command (a Bash tool call, `!cmd`) reports busy.
+            ({"status": "shell"}, True, False),
             ({"status": "waiting", "waitingFor": "dialog open"}, False, True),  # the RC panel
             ({"status": "idle", "waitingFor": "permission"}, False, True),
         ],
@@ -801,37 +803,44 @@ def test_background_catches_up_on_a_notice_from_before_it_started(tmp_path):
         # Lost it, and the switch back restored it without a transcript entry:
         # only the session record's bridge id shows it is on again.
         "dddddddd-restored": [active(3600), notice(600)],
+        # Lost it while background shells run: idle at its prompt all the same.
+        "eeeeeeee-shell": [active(3600), notice(300)],
     }
     bridges = {"dddddddd-restored": "session_01restored"}
+    statuses = {"eeeeeeee-shell": "shell"}
     procs = []
     for sid, lines in transcripts.items():
         (projects / f"{sid}.jsonl").write_text("\n".join(lines) + "\n")
         proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         procs.append(proc)
-        record = {"pid": proc.pid, "sessionId": sid, "kind": "bg", "status": "idle"}
+        record = {"pid": proc.pid, "sessionId": sid, "kind": "bg",
+                  "status": statuses.get(sid, "idle")}
         if sid in bridges:
             record["bridgeSessionId"] = bridges[sid]
         (claude_dir / "sessions" / f"{proc.pid}.json").write_text(json.dumps(record))
 
+    owed = ["aaaaaaaa-owed", "eeeeeeee-shell"]
     fake = tmp_path / "fake_attach.py"
     fake.write_text(FAKE_ATTACH)
-    out = tmp_path / "attach.json"
+    outs = tmp_path / "attach"
+    outs.mkdir()
     argv_log = tmp_path / "argv.json"
     driver = textwrap.dedent(
         f"""
-        import json, sys, time
+        import json, os, sys, time
         from pathlib import Path
         from claude_swap import remote_control as rc
         rc.POLL_INTERVAL_S = 0.2
         rc.POLL_ACTIVE_S = 0.2
         rc._SCAN_CHUNK = 64  # every entry spans chunks: the backwards scan must rejoin them
         projects = Path({str(projects)!r})
-        out = Path({str(out)!r})
+        outs = Path({str(outs)!r})
         seen = []
         def attach_argv(session_id):
             seen.append(session_id)
             Path({str(argv_log)!r}).write_text(json.dumps(seen))
-            return [sys.executable, {str(fake)!r}, str(projects / f"{{session_id}}.jsonl"), str(out)]
+            return [sys.executable, {str(fake)!r}, str(projects / f"{{session_id}}.jsonl"),
+                    str(outs / f"{{session_id}}.json")]
         start = time.monotonic()
         rc.watch_background(
             "claude",
@@ -842,7 +851,7 @@ def test_background_catches_up_on_a_notice_from_before_it_started(tmp_path):
             ),
             attach_argv=attach_argv,
             # Long enough for every session to be tried if it were owed.
-            stop=lambda: time.monotonic() - start > (6 if out.exists() else 15),
+            stop=lambda: time.monotonic() - start > (6 if len(os.listdir(outs)) >= {len(owed)} else 15),
         )
         """
     )
@@ -855,5 +864,6 @@ def test_background_catches_up_on_a_notice_from_before_it_started(tmp_path):
             if p.poll() is None:
                 p.kill()
 
-    assert json.loads(argv_log.read_text()) == ["aaaaaaaa-owed"]
-    assert json.loads(out.read_text())["received"] == "\x13/remote-control\r"
+    assert sorted(json.loads(argv_log.read_text())) == sorted(owed)
+    for sid in owed:
+        assert json.loads((outs / f"{sid}.json").read_text())["received"] == "\x13/remote-control\r"

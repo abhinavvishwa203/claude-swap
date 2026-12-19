@@ -44,7 +44,7 @@ class ClaudeSession:
     started_at: int  # epoch milliseconds
     kind: str  # "interactive", "bg", "daemon", "daemon-worker"
     entrypoint: str  # "cli", "claude-vscode", "claude-desktop", "sdk-cli", "mcp"
-    status: str | None = None  # "busy", "idle", "waiting"
+    status: str | None = None  # "busy", "idle", "shell", "waiting"
 
 
 @dataclass

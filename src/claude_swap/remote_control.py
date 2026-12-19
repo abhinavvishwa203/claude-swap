@@ -224,8 +224,9 @@ class SessionWatcher:
 
     @property
     def idle(self) -> bool:
-        """No turn running and no dialog open. A missing status means no turn has run yet."""
-        return self.state.get("status") in (None, "idle") and not self.dialog_open
+        """No turn running and no dialog open. A missing status means no turn has
+        run yet; ``shell`` is idle at the prompt with background shells running."""
+        return self.state.get("status") in (None, "idle", "shell") and not self.dialog_open
 
     @property
     def dialog_open(self) -> bool:
